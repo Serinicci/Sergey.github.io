@@ -16,6 +16,7 @@
     --font: "Bricolage Grotesque", system-ui, -apple-system, "Segoe UI", sans-serif;
   }
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
   html, body { height: 100%; margin: 0; }
   body {
     display: flex;
@@ -26,6 +27,7 @@
     font-family: var(--font);
     text-align: center;
     padding: 1.5rem;
+    overflow-x: hidden;
   }
   main { position: relative; z-index: 1; max-width: 100%; }
   .hero-image {
@@ -55,13 +57,47 @@
     font-size: clamp(0.8rem, 2vw, 1rem);
     color: var(--muted);
   }
+  .since {
+    margin: 1.25rem 0 0;
+    font-size: clamp(0.9rem, 2vw, 1.1rem);
+    color: var(--muted);
+  }
   #message {
     margin: 2.5rem 0 0;
     font-size: clamp(1.1rem, 3vw, 1.75rem);
     color: var(--muted);
   }
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
   body.done #message { color: var(--accent); font-weight: 700; }
   body.done .timer .num { color: var(--accent); }
+
+  /* Typing caret */
+  #message.typing #typed::after {
+    content: "";
+    display: inline-block;
+    width: 0.07em;
+    height: 1em;
+    margin-left: 0.1em;
+    background: currentColor;
+    vertical-align: -0.12em;
+    animation: blink 0.8s steps(1) infinite;
+  }
+  @keyframes blink { 50% { opacity: 0; } }
+
+  /* Last 10 seconds: only the seconds, big */
+  body.final .unit:not(.unit-s) { display: none; }
+  body.final #s {
+    font-size: clamp(6rem, min(32vw, 24vh), 15rem);
+    transition: font-size 0.5s cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+
   canvas {
     position: fixed;
     inset: 0;
@@ -69,6 +105,30 @@
     height: 100%;
     pointer-events: none;
     z-index: 2;
+  }
+  #fireworks { z-index: 0; } /* behind the text and image */
+
+  .sound {
+    position: fixed;
+    right: 1rem;
+    bottom: 1rem;
+    z-index: 3;
+    font: inherit;
+    font-size: 0.9rem;
+    color: var(--muted);
+    background: var(--bg);
+    border: 1px solid currentColor;
+    border-radius: 999px;
+    padding: 0.5rem 1rem;
+    cursor: pointer;
+  }
+  .sound:hover { color: var(--text); }
+  .sound:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  body.done .sound { color: var(--accent); }
+
+  @media (prefers-reduced-motion: reduce) {
+    body.final #s { transition: none; }
+    #message.typing #typed::after { animation: none; }
   }
 </style>
 </head>
@@ -79,115 +139,397 @@
       <div class="unit"><span class="num" id="d">00</span><span class="label">days</span></div>
       <div class="unit"><span class="num" id="h">00</span><span class="label">hours</span></div>
       <div class="unit"><span class="num" id="m">00</span><span class="label">minutes</span></div>
-      <div class="unit"><span class="num" id="s">00</span><span class="label">seconds</span></div>
+      <div class="unit unit-s"><span class="num" id="s">00</span><span class="label">seconds</span></div>
     </div>
-    <p id="message"></p>
+    <p id="since" class="since" hidden></p>
+    <p id="message"><span id="typed" aria-hidden="true"></span><span id="sr" class="sr-only" aria-live="polite"></span></p>
   </main>
+  <canvas id="fireworks" aria-hidden="true"></canvas>
   <canvas id="confetti" aria-hidden="true"></canvas>
+  <button id="sound" class="sound" type="button">🔇 Sound off</button>
+  <audio id="fanfare" preload="auto"></audio>
 
 <script>
   // ---- Edit these ----
   // Target moment. Without an offset it uses each visitor's local time.
   // Add an offset (e.g. "+00:00" for UTC, "+01:00" for UK summer time) so it's the same instant for everyone.
-  const TARGET = new Date("2027-01-01T00:00:00+00:00");
-  // const TARGET = new Date("2026-12-31T14:48:00+00:00");
+//   const TARGET = new Date("2027-01-01T00:00:00+00:00");
+  const TARGET = new Date("2026-12-31T15:29:00+00:00");
   const TEXT_BEFORE = "Sergey is still a lecturer... for now!";
   const TEXT_AFTER = "He's a Teaching Fellow Again!!!!!";
+  const TEXT_SINCE = "since he got demoted. (You'll be back soon!)"; // small line shown once it counts up ("" to hide it)
   const IMAGE_BEFORE = "Sergey.png";
-  const IMAGE_AFTER = "Sergey_dead.png";
+  const IMAGE_AFTER = "Sergey_dead.png";           // shown once the timer hits zero
+  const SOUND_FILE = "BackWhereYouBelong.mp3";            // placeholder name: add this file to the same folder
+  const FINAL_SECONDS = 10;                        // how long the final build-up lasts
   // --------------------
 
   const $ = id => document.getElementById(id);
   const pad = n => String(n).padStart(2, "0");
-  const msg = $("message");
-  let timerId = null;
-  let finished = false;
+  const rand = (a, b) => a + Math.random() * (b - a);
+  const pick = arr => arr[Math.floor(Math.random() * arr.length)];
+  const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   const hero = $("hero");
-  hero.src = IMAGE_BEFORE;
-  new Image().src = IMAGE_AFTER;
+  const msg = $("message");
+  const typed = $("typed");
+  const sr = $("sr");
+  const since = $("since");
+  let finished = TARGET - Date.now() <= 0; // true if the page is opened after the target time
 
-  msg.textContent = TEXT_BEFORE;
+  function setMessage(text) {
+    typed.textContent = text;
+    sr.textContent = text;
+  }
 
+  // ---- Timer ----
+  const lastText = {};
+  function setNum(id, v) {
+    const s = pad(v);
+    if (lastText[id] !== s) { lastText[id] = s; $(id).textContent = s; }
+  }
+  function showTime(t) {
+    setNum("d", Math.floor(t / 86400));
+    setNum("h", Math.floor(t / 3600) % 24);
+    setNum("m", Math.floor(t / 60) % 60);
+    setNum("s", t % 60);
+  }
+
+  let lastSec = null;
   function tick() {
     const diff = TARGET - Date.now();
-    if (diff <= 0) return finish();
-    const t = Math.floor(diff / 1000);
-    $("d").textContent = pad(Math.floor(t / 86400));
-    $("h").textContent = pad(Math.floor(t / 3600) % 24);
-    $("m").textContent = pad(Math.floor(t / 60) % 60);
-    $("s").textContent = pad(t % 60);
+    if (diff > 0) {
+      const t = Math.ceil(diff / 1000);
+      showTime(t);
+      const inFinal = t <= FINAL_SECONDS;
+      document.body.classList.toggle("final", inFinal);
+      if (inFinal && t !== lastSec) pulse(t);
+      lastSec = t;
+    } else {
+      if (!finished) finishLive();
+      showTime(Math.floor(-diff / 1000)); // count up: time since the target
+    }
   }
 
-  function finish() {
-    if (finished) return;
-    finished = true;
-    clearInterval(timerId);
-    ["d", "h", "m", "s"].forEach(id => $(id).textContent = "00");
-    msg.textContent = TEXT_AFTER;
-    hero.src = IMAGE_AFTER;
+  // Final countdown: each second pops and the colour warms from amber to red
+  function pulse(t) {
+    const el = $("s");
+    const hue = Math.round(4 + ((t - 1) / Math.max(1, FINAL_SECONDS - 1)) * 44);
+    el.style.color = "hsl(" + hue + ", 95%, 58%)";
+    if (!reduceMotion) {
+      el.animate(
+        [{ transform: "scale(1.3)" }, { transform: "scale(1)" }],
+        { duration: 700, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)" }
+      );
+    }
+  }
+
+  // ---- The moment it hits zero ----
+  function enterDoneState() {
+    document.body.classList.remove("final");
     document.body.classList.add("done");
-    startConfetti();
-
+    $("s").style.color = "";
+    since.textContent = TEXT_SINCE;
+    since.hidden = !TEXT_SINCE;
+    hero.alt = "Our Glorious Teaching Fellow"
+    renderSound();
   }
 
-  // ---- Confetti (no libraries) ----
-  const canvas = $("confetti");
-  const ctx = canvas.getContext("2d");
-  const colors = ["#ffb703", "#fb8500", "#8ecae6", "#eaf3ee", "#e76f51", "#90be6d"];
-  const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  let pieces = [];
+  function finishLive() {
+    finished = true;
+    enterDoneState();
+    startEffects(true);
+    swapImage();
+    typeMessage(TEXT_AFTER, 500);
+    if (soundArmed) playSound();
+  }
+
+  // Old image shrinks away, new one pops in with a bounce
+  async function swapImage() {
+    if (reduceMotion || !hero.animate) { hero.src = IMAGE_AFTER; return; }
+    const out = hero.animate(
+      [{ transform: "scale(1) rotate(0deg)", opacity: 1 },
+       { transform: "scale(0.5) rotate(-12deg)", opacity: 0 }],
+      { duration: 300, easing: "ease-in", fill: "forwards" }
+    );
+    try { await out.finished; } catch (e) {}
+    hero.src = IMAGE_AFTER;
+    try { await hero.decode(); } catch (e) {}
+    hero.animate(
+      [{ transform: "scale(0.2) rotate(14deg)", opacity: 0, offset: 0 },
+       { transform: "scale(1.18) rotate(-4deg)", opacity: 1, offset: 0.55 },
+       { transform: "scale(0.95) rotate(1.5deg)", opacity: 1, offset: 0.78 },
+       { transform: "scale(1) rotate(0deg)", opacity: 1, offset: 1 }],
+      { duration: 800, easing: "ease-out" }
+    );
+    out.cancel();
+  }
+
+  // Message types out one character at a time
+  let typeTimer = null;
+  function typeMessage(text, delay) {
+    clearTimeout(typeTimer);
+    sr.textContent = text;
+    if (reduceMotion) { typed.textContent = text; return; }
+    // Reserve the finished height so the layout doesn't jump while typing
+    msg.style.minHeight = "";
+    typed.textContent = text;
+    msg.style.minHeight = msg.offsetHeight + "px";
+    typed.textContent = "";
+    msg.classList.add("typing");
+    const chars = Array.from(text);
+    let i = 0;
+    const step = () => {
+      typed.textContent = chars.slice(0, ++i).join("");
+      if (i < chars.length) {
+        typeTimer = setTimeout(step, rand(35, 85));
+      } else {
+        msg.classList.remove("typing");
+        msg.style.minHeight = "";
+      }
+    };
+    typeTimer = setTimeout(step, delay);
+  }
+
+  // ---- Sound ----
+  // Browsers block audio until the visitor has interacted with the page,
+  // so the button lets them switch sound on in advance.
+  const audio = $("fanfare");
+  const soundBtn = $("sound");
+  let soundArmed = false;
+
+  function renderSound() {
+    if (finished) {
+      soundBtn.textContent = "🔊 Play sound";
+      soundBtn.removeAttribute("aria-pressed");
+    } else {
+      soundBtn.textContent = soundArmed ? "🔊 Sound on" : "🔇 Sound off";
+      soundBtn.setAttribute("aria-pressed", soundArmed);
+    }
+  }
+  async function primeAudio() {
+    try { audio.muted = true; await audio.play(); audio.pause(); audio.currentTime = 0; } catch (e) {}
+    audio.muted = false;
+  }
+  function playSound() {
+    audio.currentTime = 0;
+    return audio.play().catch(() => {});
+  }
+  soundBtn.addEventListener("click", () => {
+    if (finished) { playSound(); return; }
+    soundArmed = !soundArmed;
+    renderSound();
+    if (soundArmed) primeAudio();
+  });
+  // If the sound file isn't there (yet), hide the button
+  audio.addEventListener("error", () => { soundBtn.hidden = true; });
+  audio.src = SOUND_FILE;
+
+  // ---- Confetti, cannons and fireworks (no libraries) ----
+  const palette = ["#ffb703", "#fb8500", "#8ecae6", "#eaf3ee", "#e76f51", "#90be6d", "#ff6b9d", "#c77dff"];
+  const confettiCanvas = $("confetti");
+  const cctx = confettiCanvas.getContext("2d");
+  const fwCanvas = $("fireworks");
+  const fctx = fwCanvas.getContext("2d");
+  let W = 0, H = 0;
+  let pieces = [], rockets = [], sparks = [];
+  let looping = false, lastTime = 0, spawnAcc = 0, fireworksOn = false, nextLaunch = 0;
 
   function resize() {
     const dpr = window.devicePixelRatio || 1;
-    canvas.width = innerWidth * dpr;
-    canvas.height = innerHeight * dpr;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    W = innerWidth;
+    H = innerHeight;
+    for (const [c, x] of [[confettiCanvas, cctx], [fwCanvas, fctx]]) {
+      c.width = W * dpr;
+      c.height = H * dpr;
+      x.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
   }
   addEventListener("resize", resize);
   resize();
 
-  function spawn(burst) {
-    pieces.push({
-      x: Math.random() * innerWidth,
-      y: burst ? Math.random() * innerHeight * 0.5 : -20,
+  function makePiece(x, y, vx, vy) {
+    return {
+      x, y, vx, vy,
       w: 6 + Math.random() * 8,
       h: 4 + Math.random() * 6,
-      vx: (Math.random() - 0.5) * 3,
-      vy: 2 + Math.random() * 4,
       rot: Math.random() * Math.PI * 2,
-      vr: (Math.random() - 0.5) * 0.3,
-      color: colors[Math.floor(Math.random() * colors.length)]
+      vr: rand(-0.15, 0.15),
+      tilt: Math.random() * Math.PI * 2,
+      vt: rand(0.08, 0.23),
+      sway: Math.random() * Math.PI * 2,
+      color: pick(palette)
+    };
+  }
+
+  function seedConfetti(n) {
+    for (let i = 0; i < n; i++) {
+      pieces.push(makePiece(rand(0, W), rand(0, H * 0.5), rand(-1, 1), rand(2, 5)));
+    }
+  }
+
+  // Two pops from the bottom corners
+  function fireCannons() {
+    const volley = n => {
+      for (const side of [-1, 1]) { // -1 = left corner, 1 = right corner
+        for (let i = 0; i < n; i++) {
+          const angle = rand(20, 50) * Math.PI / 180;       // tilt toward the centre
+          const v = H * rand(0.45, 0.95) * 0.05;             // launch speed (drag 0.95 -> ~dist = v / 0.05)
+          pieces.push(makePiece(
+            side < 0 ? -10 : W + 10, H + 10,
+            -side * Math.sin(angle) * v, -Math.cos(angle) * v
+          ));
+        }
+      }
+    };
+    volley(70);
+    setTimeout(() => volley(45), 300);
+  }
+
+  function launchRocket() {
+    const g = 0.09;
+    const targetY = H * rand(0.12, 0.45);
+    rockets.push({
+      x: W * rand(0.12, 0.88), y: H + 5,
+      vx: rand(-0.4, 0.4), vy: -Math.sqrt(2 * g * (H - targetY)), g,
+      color: pick(palette)
     });
   }
 
-  function frame() {
-    ctx.clearRect(0, 0, innerWidth, innerHeight);
-    const rate = reduceMotion ? 1 : 4;
-    for (let i = 0; i < rate; i++) spawn(false);
-    pieces = pieces.filter(p => p.y < innerHeight + 30);
-    for (const p of pieces) {
-      p.x += p.vx + Math.sin(p.y / 40);
-      p.y += p.vy;
-      p.rot += p.vr;
-      ctx.save();
-      ctx.translate(p.x, p.y);
-      ctx.rotate(p.rot);
-      ctx.fillStyle = p.color;
-      ctx.fillRect(-p.w / 2, -p.h / 2, p.w, p.h);
-      ctx.restore();
+  function explode(x, y, color) {
+    const n = Math.round(rand(70, 120));
+    const color2 = Math.random() < 0.4 ? pick(palette) : null;
+    const ring = Math.random() < 0.3;
+    const scale = Math.min(1, Math.max(0.6, Math.min(W, H) / 650));
+    const power = rand(4.8, 7) * scale;
+    for (let i = 0; i < n; i++) {
+      const a = ring ? (i / n) * Math.PI * 2 : Math.random() * Math.PI * 2;
+      const sp = ring ? power : power * Math.sqrt(Math.random());
+      sparks.push({
+        x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp,
+        life: 1, decay: rand(0.005, 0.01), size: rand(2, 3.4),
+        color: color2 && i % 2 ? color2 : color
+      });
     }
-    requestAnimationFrame(frame);
   }
 
-  function startConfetti() {
-    for (let i = 0; i < (reduceMotion ? 30 : 200); i++) spawn(true);
-    requestAnimationFrame(frame);
+  function startFireworks(live) {
+    fireworksOn = true;
+    nextLaunch = performance.now() + (live ? 1500 : 200);
+    if (live) {
+      launchRocket();
+      setTimeout(launchRocket, 250);
+      setTimeout(launchRocket, 550);
+    }
+  }
+
+  function loop(now) {
+    const dt = Math.min(3, (now - lastTime) / 16.667 || 1);
+    lastTime = now;
+
+    // Confetti (ambient fall + cannon pieces share the same physics)
+    cctx.clearRect(0, 0, W, H);
+    spawnAcc += (reduceMotion ? 0.5 : 3) * dt;
+    while (spawnAcc >= 1) {
+      spawnAcc -= 1;
+      pieces.push(makePiece(rand(0, W), -20, rand(-1, 1), rand(2, 5)));
+    }
+    pieces = pieces.filter(p => p.y < H + 30 && p.x > -250 && p.x < W + 250);
+    const drag = Math.pow(0.95, dt);
+    for (const p of pieces) {
+      p.vx *= drag;
+      p.vy = (p.vy + 0.18 * dt) * drag;
+      p.sway += 0.06 * dt;
+      p.x += (p.vx + Math.sin(p.sway) * 0.6) * dt;
+      p.y += p.vy * dt;
+      p.rot += p.vr * dt;
+      p.tilt += p.vt * dt;
+      const flip = Math.cos(p.tilt);
+      cctx.save();
+      cctx.translate(p.x, p.y);
+      cctx.rotate(p.rot);
+      cctx.fillStyle = p.color;
+      cctx.fillRect(-p.w / 2, -p.h / 2 * flip, p.w, p.h * flip);
+      cctx.restore();
+    }
+
+    // Fireworks
+    fctx.clearRect(0, 0, W, H);
+    if (fireworksOn && now >= nextLaunch && sparks.length < 2500) {
+      launchRocket();
+      nextLaunch = now + rand(600, 1500);
+    }
+    fctx.lineCap = "round";
+    for (const r of rockets) {
+      r.vy += r.g * dt;
+      r.x += r.vx * dt;
+      r.y += r.vy * dt;
+      sparks.push({ x: r.x, y: r.y, vx: rand(-0.3, 0.3), vy: rand(0.2, 0.8),
+                    life: 1, decay: 0.05, size: 1.4, color: "#ffd9a0" });
+      if (r.vy >= -0.5) { explode(r.x, r.y, r.color); r.dead = true; continue; }
+      fctx.globalAlpha = 1;
+      fctx.strokeStyle = "#fff3d6";
+      fctx.lineWidth = 2.5;
+      fctx.beginPath();
+      fctx.moveTo(r.x - r.vx * 5, r.y - r.vy * 5);
+      fctx.lineTo(r.x, r.y);
+      fctx.stroke();
+    }
+    rockets = rockets.filter(r => !r.dead);
+
+    const sdrag = Math.pow(0.97, dt);
+    for (const s of sparks) {
+      s.vx *= sdrag;
+      s.vy = s.vy * sdrag + 0.04 * dt;
+      s.x += s.vx * dt;
+      s.y += s.vy * dt;
+      s.life -= s.decay * dt;
+      if (s.life <= 0) continue;
+      const a = Math.min(1, s.life * 1.4);
+      fctx.strokeStyle = s.color;
+      fctx.beginPath();
+      fctx.moveTo(s.x - s.vx * 3.5, s.y - s.vy * 3.5);
+      fctx.lineTo(s.x, s.y);
+      fctx.globalAlpha = a * 0.3;    // soft glow
+      fctx.lineWidth = s.size * 3;
+      fctx.stroke();
+      fctx.globalAlpha = a;          // bright core
+      fctx.lineWidth = s.size;
+      fctx.stroke();
+    }
+    fctx.globalAlpha = 1;
+    sparks = sparks.filter(s => s.life > 0);
+
+    requestAnimationFrame(loop);
+  }
+
+  function startEffects(live) {
+    if (!looping) {
+      looping = true;
+      lastTime = performance.now();
+      requestAnimationFrame(loop);
+    }
+    if (!live || reduceMotion) seedConfetti(reduceMotion ? 30 : 120);
+    if (reduceMotion) return; // no cannons or fireworks for visitors who prefer less motion
+    if (live) fireCannons();
+    startFireworks(live);
   }
 
   // ---- Go ----
+  renderSound();
+  if (finished) {
+    // Opened after the target time: go straight to the finished state
+    hero.src = IMAGE_AFTER;
+    setMessage(TEXT_AFTER);
+    enterDoneState();
+    startEffects(false);
+  } else {
+    hero.src = IMAGE_BEFORE;
+    setMessage(TEXT_BEFORE);
+    new Image().src = IMAGE_AFTER; // preload so the swap is instant
+  }
   tick();
-  if (!finished) timerId = setInterval(tick, 250);
+  setInterval(tick, 100);
 </script>
 </body>
 </html>
