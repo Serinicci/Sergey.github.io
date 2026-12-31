@@ -74,7 +74,7 @@
 </head>
 <body>
   <main>
-    <img class="hero-image" id="hero" src="image.png" alt="Placeholder image">
+    <img class="hero-image" id="hero" src="Sergey.png" alt="Placeholder image">
     <div class="timer" role="timer" aria-live="off">
       <div class="unit"><span class="num" id="d">00</span><span class="label">days</span></div>
       <div class="unit"><span class="num" id="h">00</span><span class="label">hours</span></div>
@@ -89,11 +89,12 @@
   // ---- Edit these ----
   // Target moment. Without an offset it uses each visitor's local time.
   // Add an offset (e.g. "+00:00" for UTC, "+01:00" for UK summer time) so it's the same instant for everyone.
-  const TARGET = new Date("2027-01-01T00:00:00+00:00");
+//   const TARGET = new Date("2027-01-01T00:00:00+00:00");
+  const TARGET = new Date("2026-12-31T14:48:00+00:00");
   const TEXT_BEFORE = "Placeholder text: something is on its way.";
   const TEXT_AFTER = "Placeholder text: it's here!";
   const IMAGE_BEFORE = "Sergey.png";
-  const IMAGE_AFTER = "Sergey-dead.png"; // shown once the timer hits zero
+  const IMAGE_AFTER = "Sergey_dead.png"; // shown once the timer hits zero
   // --------------------
 
   const $ = id => document.getElementById(id);
