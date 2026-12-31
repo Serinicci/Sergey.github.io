@@ -74,7 +74,7 @@
 </head>
 <body>
   <main>
-    <img class="hero-image" id="hero-image" src="Sergey.png" alt="Our Glorious Lecturer">
+    <img class="hero-image" id="hero" src="Sergey.png" alt="Our Glorious Lecturer">
     <div class="timer" role="timer" aria-live="off">
       <div class="unit"><span class="num" id="d">00</span><span class="label">days</span></div>
       <div class="unit"><span class="num" id="h">00</span><span class="label">hours</span></div>
@@ -89,10 +89,12 @@
   // ---- Edit these ----
   // Target moment. Without an offset it uses each visitor's local time.
   // Add an offset (e.g. "+00:00" for UTC, "+01:00" for UK summer time) so it's the same instant for everyone.
-  // const TARGET = new Date("2027-01-01T00:00:00+00:00");
-  const TARGET = new Date("2026-12-31T14:48:00+00:00");
+  const TARGET = new Date("2027-01-01T00:00:00+00:00");
+  // const TARGET = new Date("2026-12-31T14:48:00+00:00");
   const TEXT_BEFORE = "Sergey is still a lecturer... for now!";
   const TEXT_AFTER = "He's a Teaching Fellow Again!!!!!";
+  const IMAGE_BEFORE = "Sergey.png";
+  const IMAGE_AFTER = "Sergey-dead.png";
   // --------------------
 
   const $ = id => document.getElementById(id);
@@ -100,6 +102,10 @@
   const msg = $("message");
   let timerId = null;
   let finished = false;
+
+  const hero = $("hero");
+  hero.src = IMAGE_BEFORE;
+  new Image().src = IMAGE_AFTER;
 
   msg.textContent = TEXT_BEFORE;
 
@@ -119,8 +125,8 @@
     clearInterval(timerId);
     ["d", "h", "m", "s"].forEach(id => $(id).textContent = "00");
     msg.textContent = TEXT_AFTER;
+    hero.src = IMAGE_AFTER;
     document.body.classList.add("done");
-    document.querySelector(".hero-image").src = "./Sergey_dead.png"
     startConfetti();
 
   }
