@@ -120,7 +120,7 @@
     ["d", "h", "m", "s"].forEach(id => $(id).textContent = "00");
     msg.textContent = TEXT_AFTER;
     document.body.classList.add("done");
-    $("hero-image").src = "./Sergey_dead.png"
+    document.querySelector(".hero-image").src = "./Sergey_dead.png"
     startConfetti();
 
   }
